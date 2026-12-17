@@ -905,7 +905,7 @@ end)
 -- Todo por eventos: coste cero en reposo.
 --==================================================
 
-local setParry, inspectPunch, testParry
+local setParry
 
 do
     local punchObj = nil
@@ -991,32 +991,6 @@ do
 
         return h >= Settings.HueMin and h <= Settings.HueMax
             and s >= Settings.SatMin and v >= Settings.ValMin
-    end
-
-    -- (solo lo usa la herramienta Inspeccionar)
-    local function readColors(inst)
-        local out = {}
-
-        if inst:IsA("GuiObject") then
-            if inst.BackgroundTransparency < 0.95 then
-                out.BackgroundColor3 = inst.BackgroundColor3
-            end
-            if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-                out.ImageColor3 = inst.ImageColor3
-            end
-            if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
-                out.TextColor3 = inst.TextColor3
-            end
-        elseif inst:IsA("UIStroke") then
-            out.StrokeColor = inst.Color
-        elseif inst:IsA("UIGradient") then
-            local keypoints = inst.Color.Keypoints
-            if keypoints[1] then
-                out.GradientColor = keypoints[1].Value
-            end
-        end
-
-        return out
     end
 
     local function refreshWatched()
@@ -1290,131 +1264,8 @@ do
         end
     end
 
-    -- pulsala justo cuando el Punch esta amarillo (tras un Block)
-    inspectPunch = function()
-        refreshWatched()
-
-        print("===== BOTON PUNCH =====")
-
-        if not punchObj then
-            print("Punch -> NO encontrado")
-            return
-        end
-
-        print("Punch ->", punchObj:GetFullName(), punchObj.ClassName)
-
-        for _, inst in ipairs(watched) do
-            for prop, color in pairs(readColors(inst)) do
-                local h, s, v = Color3.toHSV(color)
-
-                print(string.format(
-                    "%s | %s | RGB %d,%d,%d | H %.2f S %.2f V %.2f | amarillo: %s",
-                    inst:GetFullName(), prop,
-                    math.floor(color.R * 255), math.floor(color.G * 255),
-                    math.floor(color.B * 255), h, s, v, tostring(isYellow(color))
-                ))
-            end
-        end
-
-        print("=======================")
-    end
-
-    testParry = function()
-        refreshWatched()
-        onYellow("prueba manual")
-    end
 end
 
-
---==================================================
--- HERRAMIENTAS
---==================================================
-
-local capturing = false
-
-local function captureAnimations(seconds)
-    if capturing then return end
-    capturing = true
-    notify("Captura de " .. seconds .. " s: deja que los killers ataquen.")
-    print("===== CAPTURA ANIMACIONES KILLER =====")
-
-    task.spawn(function()
-        local prev = {}
-        local finish = os.clock() + seconds
-
-        while os.clock() < finish do
-            local root = getMyRoot()
-            local current = {}
-
-            for _, killer in ipairs(getKillers()) do
-                local killerRoot = killer:FindFirstChild("HumanoidRootPart")
-                local humanoid = killer:FindFirstChildOfClass("Humanoid")
-                local animator = humanoid and humanoid:FindFirstChildOfClass("Animator")
-
-                if animator then
-                    for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
-                        current[track] = true
-
-                        if not prev[track] and isActionTrack(track) then
-                            local animation = track.Animation
-                            local distance = "?"
-                            if root and killerRoot then
-                                distance = math.floor((killerRoot.Position - root.Position).Magnitude)
-                            end
-
-                            print(killer.Name, "|",
-                                animation and animation.Name or track.Name, "|",
-                                animation and animation.AnimationId or "?", "|",
-                                "largo:", string.format("%.2f", track.Length),
-                                "| dist:", distance,
-                                "| bloquea:", tostring(isAttackTrack(track)),
-                                "| aprende:", learnReject(killer, track) or "posible M1 nuevo")
-                        end
-                    end
-                end
-            end
-
-            prev = current
-            task.wait()
-        end
-
-        print("===== FIN DE LA CAPTURA =====")
-        notify("Captura terminada: mira la consola.")
-        capturing = false
-    end)
-end
-
-local function copyLearned()
-    local lines = {}
-    for id, name in pairs(Learned) do
-        local hit = HitTimes[id]
-        lines[#lines + 1] = id .. " = " .. name
-            .. (hit and (" | impacto " .. hit .. " s") or "")
-    end
-    table.sort(lines)
-
-    local text = #lines > 0 and table.concat(lines, "\n") or "(no learned M1s)"
-    print("===== M1 APRENDIDOS =====\n" .. text)
-
-    if setclipboard then
-        pcall(setclipboard, text)
-        notify("IDs copied to clipboard.")
-    else
-        notify("IDs sent to console.")
-    end
-end
-
-local function clearLearned()
-    for id in pairs(Learned) do
-        Settings.AttackIds[id] = nil
-        Learned[id] = nil
-    end
-    for id in pairs(HitTimes) do
-        HitTimes[id] = nil
-    end
-    saveData()
-    notify("Learned M1s cleared.")
-end
 
 --==================================================
 -- UI OBSIDIAN
@@ -1431,13 +1282,12 @@ local Window = Library:CreateWindow({
 
 local Tab = Window:AddTab("Block", "shield")
 local Main = Tab:AddLeftGroupbox("Auto Block")
-local Timing = Tab:AddRightGroupbox("Timing & Filters")
-local Tools = Tab:AddRightGroupbox("Tools")
+local Timing = Tab:AddRightGroupbox("Timing y filtros")
 local Parry = Tab:AddLeftGroupbox("Auto Parry")
 
 Main:AddToggle("AutoBlock", {
     Text = "Auto Block",
-    Tooltip = "Presses Block when a nearby killer starts a basic attack (M1).",
+    Tooltip = "Pulsa Block cuando un killer cercano empieza su golpe basico (M1).",
     Default = false,
     Callback = function(Value)
         Settings.BlockEnabled = Value
@@ -1447,22 +1297,22 @@ Main:AddToggle("AutoBlock", {
 })
 
 Main:AddToggle("StrictM1", {
-    Text = "M1 Only",
-    Tooltip = "Only blocks known or learned M1 animations that last as long as that killer's normal M1. Ignores abilities.",
+    Text = "Solo M1 (estricto)",
+    Tooltip = "Bloquea unicamente animaciones M1 conocidas o aprendidas, y que duren lo que el M1 normal de ese killer. Ignora habilidades.",
     Default = Settings.StrictM1,
     Callback = function(Value) Settings.StrictM1 = Value end,
 })
 
 Main:AddToggle("LearnOnHit", {
-    Text = "Learn On Hit",
-    Tooltip = "Off by default: abilities can hit you too and might be learned as an M1 by mistake.",
+    Text = "Aprender M1 al recibir golpe",
+    Tooltip = "Apagado por defecto: una habilidad tambien te pega y se podria aprender como M1 por error.",
     Default = Settings.LearnOnHit,
     Callback = function(Value) Settings.LearnOnHit = Value end,
 })
 
 Main:AddToggle("LearnM1", {
-    Text = "Skin Scanner [Killer]",
-    Tooltip = "Learns the M1 of new skins when the animation repeats or when you get hit. Saved in MiniBlock/Data.json.",
+    Text = "Aprender M1 de skins",
+    Tooltip = "Aprende el M1 de skins nuevas al repetirse la animacion o al recibir un golpe. Se guarda en MiniBlock/Data.json.",
     Default = Settings.LearnEnabled,
     Callback = function(Value)
         Settings.LearnEnabled = Value
@@ -1471,146 +1321,105 @@ Main:AddToggle("LearnM1", {
 })
 
 Main:AddSlider("MaxM1Length", {
-    Text = "M1 Max Duration (s)",
+    Text = "Duracion maxima de un M1 (s)",
     Default = Settings.MaxM1Length, Min = 0.5, Max = 1.5, Rounding = 2,
     Callback = function(Value) Settings.MaxM1Length = Value end,
 })
 
 Main:AddSlider("BlockRange", {
-    Text = "Block Range (studs)",
+    Text = "Distancia de reaccion (studs)",
     Default = Settings.BlockRange, Min = 5, Max = 15, Rounding = 0,
     Callback = function(Value) Settings.BlockRange = Value end,
 })
 
 Main:AddSlider("BlockDelay", {
-    Text = "Block Delay (s)",
+    Text = "Reaccion del Block (s)",
     Default = Settings.BlockDelay, Min = 0, Max = 0.5, Rounding = 2,
     Callback = function(Value) Settings.BlockDelay = Value end,
 })
 
 Timing:AddToggle("PreciseTiming", {
-    Text = "Precise Timing",
-    Tooltip = "Waits for the moment of impact and only blocks if the killer is still swinging, close and facing you. Impact time is measured when you get hit.",
+    Text = "Timing de impacto (Perfect Block)",
+    Tooltip = "Espera al momento del impacto y solo bloquea si el killer sigue con el golpe, cerca y mirandote. El tiempo de impacto se mide cuando te golpean.",
     Default = false,
     Callback = function(Value) Settings.PreciseTiming = Value end,
 })
 
 Timing:AddToggle("PingComp", {
-    Text = "Ping Compensation",
-    Tooltip = "Presses Block earlier based on your ping so it reaches the server in time.",
+    Text = "Compensar ping",
+    Tooltip = "Adelanta el Block segun tu ping para que llegue al servidor a tiempo.",
     Default = Settings.PingComp,
     Callback = function(Value) Settings.PingComp = Value end,
 })
 
 Timing:AddSlider("BlockLead", {
-    Text = "Block Lead (s)",
+    Text = "Adelanto sobre el impacto (s)",
     Default = Settings.BlockLead, Min = 0, Max = 0.3, Rounding = 2,
     Callback = function(Value) Settings.BlockLead = Value end,
 })
 
 Timing:AddToggle("FastAttacks", {
-    Text = "Fast Attack Mode",
-    Tooltip = "For very fast M1s: doesn't wait for the killer to face you and widens the range slightly, so Block fires instantly.",
+    Text = "Modo golpe rapido (c00lkidd...)",
+    Tooltip = "Para M1 muy rapidos: no espera a que el killer te mire de frente y amplia un poco el rango, asi el Block sale al instante.",
     Default = Settings.FastAttacks,
     Callback = function(Value) Settings.FastAttacks = Value end,
 })
 
 Timing:AddToggle("LagComp", {
-    Text = "Lag Compensation",
-    Tooltip = "With high ping the killer looks farther away and turns late. Widens range and angle so filters don't delay Block.",
+    Text = "Compensar lag (ping alto)",
+    Tooltip = "Con ping alto ves al killer mas lejos y girando tarde. Amplia el rango y el angulo para que los filtros no retrasen el Block.",
     Default = Settings.LagComp,
     Callback = function(Value) Settings.LagComp = Value end,
 })
 
 Timing:AddToggle("FacingCheck", {
-    Text = "Face Check",
+    Text = "Solo si el killer me mira",
     Default = Settings.FacingCheck,
     Callback = function(Value) Settings.FacingCheck = Value end,
 })
 
 Timing:AddToggle("WallCheck", {
-    Text = "Wall Check",
+    Text = "Ignorar si hay pared",
     Default = Settings.WallCheck,
     Callback = function(Value) Settings.WallCheck = Value end,
 })
 
 Parry:AddToggle("AutoParry", {
     Text = "Auto Parry",
-    Tooltip = "Presses Punch only when the Punch button turns yellow (after a Block, yours or Auto Block's).",
+    Tooltip = "Pulsa Punch solo cuando el boton Punch se pone amarillo (despues de un Block, tuyo o del Auto Block).",
     Default = false,
     Callback = function(Value) setParry(Value) end,
 })
 
 Parry:AddToggle("CamBodyLock", {
-    Text = "Parry Lock",
-    Tooltip = "Aims camera and body at the killer ONLY during the parry. Does nothing outside the parry.",
+    Text = "Cam Lock + Body Lock",
+    Tooltip = "Apunta camara y cuerpo al killer SOLO durante el parry. Fuera del parry no hace nada.",
     Default = false,
     Callback = function(Value) Settings.LockEnabled = Value end,
 })
 
 Parry:AddSlider("ParryDelay", {
-    Text = "Punch Delay (s)",
+    Text = "Retraso del Punch (s)",
     Default = Settings.ParryDelay, Min = 0, Max = 0.3, Rounding = 2,
     Callback = function(Value) Settings.ParryDelay = Value end,
 })
 
 Parry:AddSlider("LockTime", {
-    Text = "Lock Time (s)",
+    Text = "Duracion del lock (s)",
     Default = Settings.LockTime, Min = 0.2, Max = 1, Rounding = 2,
     Callback = function(Value) Settings.LockTime = Value end,
 })
 
 Parry:AddSlider("LockSpeed", {
-    Text = "Lock Speed",
+    Text = "Velocidad del giro",
     Default = Settings.LockSpeed, Min = 20, Max = 100, Rounding = 0,
     Callback = function(Value) Settings.LockSpeed = Value end,
 })
 
 Parry:AddSlider("LockRange", {
-    Text = "Lock Range (studs)",
+    Text = "Distancia maxima del killer (studs)",
     Default = Settings.LockRange, Min = 10, Max = 40, Rounding = 0,
     Callback = function(Value) Settings.LockRange = Value end,
-})
-
-Tools:AddToggle("DebugBlock", {
-    Text = "Debug Mode",
-    Tooltip = "Prints every detected attack and why it was blocked or discarded.",
-    Default = false,
-    Callback = function(Value) Settings.Debug = Value end,
-})
-
-Tools:AddButton({
-    Text = "Inspect Punch Colors",
-    Tooltip = "Press it right when Punch is yellow. Prints the colors to the console.",
-    Func = function()
-        inspectPunch()
-        notify("Colors sent to console.")
-    end,
-})
-
-Tools:AddButton({
-    Text = "Test Parry",
-    Func = function() testParry() end,
-})
-
-Tools:AddButton({
-    Text = "Capture Animations (30s)",
-    Func = function() captureAnimations(30) end,
-})
-
-Tools:AddButton({
-    Text = "Copy Learned M1s",
-    Func = copyLearned,
-})
-
-Tools:AddButton({
-    Text = "Clear Learned M1s",
-    Func = clearLearned,
-})
-
-Tools:AddButton({
-    Text = "Unload Script",
-    Func = function() Library:Unload() end,
 })
 
 pcall(function()
@@ -1627,4 +1436,4 @@ end)
 
 refreshLoop()
 print("MINI PRUEBA BLOCK V1.4 cargada.")
-notify("Mini Block loaded.")
+notify("Mini prueba block cargada.")
